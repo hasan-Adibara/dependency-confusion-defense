@@ -1,29 +1,77 @@
-# Dependency Confusion Defense
+# Dependency confusion defense: your resolver trusts a stranger's version numbers
 
-Dependency confusion is the most under-priced supply chain risk in most build infrastructures, and the reason is that the attack requires no vulnerability at all -- it exploits a resolver default. My thesis: if your build resolves package names against both an internal feed and a public registry, and any internal name is guessable or leakable, you are one attacker registration away from arbitrary code execution inside CI with your credentials attached. Alex Birsan's 2021 disclosures against major technology companies proved the mechanics at scale and paid out substantial bounties; the attack has not gone away since, it has just migrated to whichever ecosystem's resolver defaults are weakest this year. Defense therefore starts with understanding one asymmetry, not with buying a scanner.
+Dependency confusion is the most under-priced supply-chain risk in most build infrastructures, and the reason is that the attack requires no vulnerability at all -- it exploits a resolver default. My thesis: if your build resolves package names against both an internal feed and a public registry, and any internal name is guessable or leakable, you are one attacker registration away from arbitrary code execution inside CI with your credentials attached. Alex Birsan's 2021 disclosures against major technology companies proved the mechanics at scale and paid out substantial bounties; the attack has not gone away since, it has just migrated to whichever ecosystem's resolver defaults are weakest this year. Defense therefore starts with understanding one asymmetry, not with buying a scanner.
 
 ## The attack, precisely
 
-Package managers prefer the higher version number from the public registry unless explicitly told otherwise. The recipe: your build references an internal package that does not exist publicly; an attacker registers that exact name in the public registry with a high version number; your CI, resolving publicward, downloads the attacker's package and executes its install scripts. Prerequisites are mundane. The internal name must be guessable or leakable, and it reliably is -- build scripts, Dockerfiles, `requirements.txt` and `package.json` files committed to public repos, npm scope configurations, conference talks and blog posts naming internal tooling. Everything downstream of resolution -- payload, exfiltration to an attacker-controlled endpoint, persistence -- is ordinary malware engineering. What makes the class devastating is placement, not sophistication: install scripts run inside your build infrastructure, with your registry credentials, cloud credentials, and deployment rights attached. The second-order meaning: the resolver is an untrusted network decision embedded in a trusted execution context, and almost nobody has audited their resolver configuration with that framing.
+Package managers prefer the higher version number from the public registry unless explicitly told otherwise. The recipe: your build references an internal package that does not exist publicly; an attacker registers that exact name in the public registry with a high version number (9.9.9-something, or a version far above any sane internal scheme); your CI, resolving publicward, downloads the attacker's package and executes its install scripts. Prerequisites are mundane. The internal name must be guessable or leakable, and it reliably is -- build scripts, Dockerfiles, `requirements.txt` and `package.json` files committed to public repos, npm scope configurations, conference talks and blog posts naming internal tooling. Everything downstream of resolution -- payload, exfiltration to an attacker-controlled endpoint, persistence -- is ordinary malware engineering. What makes the class devastating is placement, not sophistication: install scripts run inside your build infrastructure, with your registry credentials, cloud credentials, and deployment rights attached. The second-order meaning: the resolver is an untrusted network decision embedded in a trusted execution context, and almost nobody has audited their resolver configuration with that framing.
 
 ## Finding your own exposure
 
-The reconnaissance is exactly what an attacker does, so it doubles as a self-assessment and I run it for clients as a service. Enumerate internal package names from every public artifact: org repositories including archived ones, Dockerfiles (`pip install company-internal-tool` is right there in plain text), CI workflow files, accidentally committed manifests, and published documentation. For each name, check npm, PyPI, NuGet, crates.io, the Go module proxy, and RubyGems for existence and registration date. A hit on an internal name your builds resolve publicward is the finding. A pre-registered name matching your convention that you do not own is also a finding -- registration by a researcher is common and benign, registration by anyone else is reconnaissance of you specifically. Measure the leak surface too: every name visible in a public repo is a name an attacker can target, and most organizations find their own convention trivially extrapolable from a handful of examples.
+The reconnaissance is exactly what an attacker does, so it doubles as a self-assessment, and I run it for clients as a service. Enumerate internal package names from every public artifact: org repositories including archived ones, Dockerfiles (`pip install company-internal-tool` is right there in plain text), CI workflow files, accidentally committed manifests, and published documentation. For each name, check npm, PyPI, NuGet, crates.io, the Go module proxy, and RubyGems for existence and registration date. A hit on an internal name your builds resolve publicward is the finding. A pre-registered name matching your convention that you do not own is also a finding -- registration by a researcher is common and benign, registration by anyone else is reconnaissance of you specifically. The resolver configuration check is the other half, and it is concrete:
+
+```
+    # .npmrc -- scoped registry binding, the version that holds
+    @company:registry=https://nexus.internal/repository/npm-private/
+    registry=https://registry.npmjs.org/
+    always-auth=true
+
+    # the version that fails: both registries listed as equivalent sources
+    # (any fallback chain lets the public registry answer for internal names)
+
+    # pip -- exclusive internal index, no publicward fallback
+    [install]
+    index-url = https://nexus.internal/repository/pypi/simple/
+
+    # NuGet -- package source mapping (nuget.config), shipped for this class
+    <packageSourceMappings>
+      <packageSource key="internal">
+        <package pattern="Company.*" />
+      </packageSource>
+      <packageSource key="nuget.org">
+        <package pattern="*" />
+      </packageSource>
+    </packageSourceMappings>
+```
+
+Measure the leak surface too: every name visible in a public repo is a name an attacker can target, and most organizations find their own convention trivially extrapolable from a handful of examples. The name-check itself is a five-line loop:
+
+```
+    for p in $(cat internal-names.txt); do
+      curl -s https://registry.npmjs.org/$p | \
+        jq -r 'if .error then "free: "+$p else "TAKEN: "+$p end'
+      curl -s https://pypi.org/pypi/$p/json | \
+        jq -r 'if .info.name then "TAKEN: "+$p else "free: "+$p end'
+    done
+```
 
 ## Which defenses actually hold
 
-Pinning versions alone does not hold -- the attacker's version is higher, which is the entire mechanism. Namespace reservation holds: register every internal name in every public registry you might someday use, which costs cents and forecloses the attack permanently for those names. Scope enforcement holds: configure the ecosystem so internal names can only resolve from the internal feed -- npm `@company` scopes bound to the private registry in `.npmrc`, Python configured so the internal index is exclusively authoritative for internal names with `pip` index configuration rather than a fallback chain, NuGet package source mapping which Microsoft shipped specifically for this class after 2021. Client-side verification holds: checksum pinning (`pip --require-hashes`, npm lockfile integrity) makes substituted packages fail loudly. What does not hold: trusting the internal feed's existence, assuming VPN isolation of build networks matters, and assuming your developers' laptops are not also resolving publicward.
+Pinning versions alone does not hold -- the attacker's version is higher, which is the entire mechanism. Namespace reservation holds: register every internal name in every public registry you might someday use, which costs cents and forecloses the attack permanently for those names. Scope enforcement holds: configure the ecosystem so internal names can only resolve from the internal feed -- npm `@company` scopes bound to the private registry in `.npmrc`, Python configured so the internal index is exclusively authoritative rather than a fallback chain, NuGet package source mapping, which Microsoft shipped specifically for this class after 2021. Client-side verification holds: checksum pinning (`pip install --require-hashes`, npm lockfile integrity fields) makes substituted packages fail loudly. What does not hold: trusting the internal feed's existence, assuming VPN isolation of build networks matters, and assuming your developers' laptops are not also resolving publicward -- they are, and the attacker's install script runs just as happily on a workstation as on a runner.
 
 ## The install script is the payload delivery
 
-Understanding why resolution matters requires understanding what executes on install. npm runs `preinstall`, `install`, and `postinstall` lifecycle scripts; Python executes `setup.py` during some install paths; and every one of these runs arbitrary code before any of your dependency auditing logic sees the package. The second-order design point: the industry response includes registries restricting install scripts (npm's provenance and script restrictions, PyPI's trusted publishing evolution), but your build's behavior is governed by your configuration, not registry policy. A defense-in-depth read: namespace protection stops the name substitution, resolution config stops the publicward lookup, hash pinning stops substitution even if both fail, and script restriction shrinks the blast radius if everything else fails. Each layer addresses the failure of the previous one, which is the definition of the term.
+Understanding why resolution matters requires understanding what executes on install. npm runs `preinstall`, `install`, and `postinstall` lifecycle scripts; Python executes `setup.py` during some install paths; and every one of these runs arbitrary code before any of your dependency-auditing logic sees the package. The second-order design point: the industry response includes registries restricting install scripts (npm's provenance and script restrictions, PyPI's trusted-publishing evolution), but your build's behavior is governed by your configuration, not registry policy. A defense-in-depth read: namespace protection stops the name substitution, resolution config stops the publicward lookup, hash pinning stops substitution even if both fail, and script restriction shrinks the blast radius if everything else fails. Each layer addresses the failure of the previous one, which is the definition of the term.
 
 ## Beyond the confusion class
 
-The same resolver-trust mechanics produce adjacent attacks worth designing against: typosquatting (near-identical names exploiting fat-fingered installs), takeover of abandoned but still-depended-upon packages, and the newer field of build isolation attacks where the resolver itself is the target. Flag your build dependencies -- the packages your CI uses, not just the ones your application uses -- because a compromised build dependency runs with more privilege than any application dependency ever will. The 2024 xz backdoor demonstrated the long-game variant: patient social engineering of maintainer trust in a low-visibility component. Resolver hygiene does not stop that class, but maintainership mapping and provenance attestation (Sigstore-style signing now supported across npm and PyPI) give you the observability to notice anomalies.
+The same resolver-trust mechanics produce adjacent attacks worth designing against: typosquatting (near-identical names exploiting fat-fingered installs), takeover of abandoned but still-depended-upon packages, and build-isolation attacks where the resolver itself is the target. Flag your build dependencies -- the packages your CI uses, not just the ones your application uses -- because a compromised build dependency runs with more privilege than any application dependency ever will. The 2024 xz backdoor demonstrated the long-game variant: patient social engineering of maintainer trust in a low-visibility component. Resolver hygiene does not stop that class, but maintainership mapping and provenance attestation (Sigstore-style signing now supported across npm and PyPI) give you the observability to notice anomalies.
+
+## Defender telemetry and the drill
+
+| Signal | Telemetry source | Meaning | Noise |
+|---|---|---|---|
+| Internal-only name requested from public registry | proxy/registry access logs (Nexus, Artifactory request logs) | confusion attempt or misconfiguration | low |
+| Newly registered external name matching internal convention | scheduled registry name watch | recon or squatting | low |
+| Install-script execution for a first-seen package | EDR/auditd on runners, npm `--ignore-scripts` deltas | payload delivery in motion | medium |
+| Integrity check failure in CI | npm/pip hash mismatch errors | substitution blocked -- investigate source | near zero |
+
+Two habits convert this table into a program. First, block or alert on any public-registry request for an internal-pattern name at the proxy, which turns the attack's first network packet into a detection. Second, rehearse: register a high-version canary package matching your naming convention in a controlled exercise, and verify that the resolution config rejects it and the alert fires -- the drill tests the whole chain in ten minutes. A field note: on one assessment I found the client had the correct `.npmrc` scope configuration in their application repos, but their shared CI templates -- the ones every pipeline copied -- predated the scope enforcement and still carried a two-source fallback. The hardened configuration existed, was documented, and was not inherited by the builds that mattered most. Resolution policy, like every other security control, is only real where the code actually runs, and the template layer is where drift hides.
 
 ## Closing
 
 Dependency confusion is not a vulnerability in your code; it is a default in your tooling that you have never been asked to consent to. Close the namespace, pin the resolution, hash the installs -- in that order, this week, not next audit cycle.
 
--- Your build pipeline trusts a public registry's version ordering more than it trusts your own internal feed, and an attacker only needs to know that.
+---
+
+**Hasan Adibara** -- Pentest Team Lead (MTN Irancell), Red Team Operations, Web & Network Penetration Testing. PTES / OWASP / MITRE ATT&CK.
