@@ -95,6 +95,51 @@ Two habits convert this table into a program. First, block or alert on any publi
 ## Closing
 
 Dependency confusion is not a vulnerability in your code; it is a default in your tooling that you have never been asked to consent to. Close the namespace, pin the resolution, hash the installs -- in that order, this week, not next audit cycle.
+## The dialectic: the strongest defense, stated honestly
+
+The strongest dependency-confusion defense I have audited: every internal package published under a scoped namespace (`@corp/`), and `--ignore-scripts` enforced via config so install scripts cannot execute. Stated that way, the nine-character story cannot happen: the resolver never consults the public registry for a scoped name, and an unscoped internal name fails loudly.
+
+The bypass evolution, each rung documented in real incidents. Scoping dies to the legacy unscoped package: published before the policy, still referenced by twenty services, missed by the migration. `--ignore-scripts` dies to the install chain beyond the script: payloads in `node-gyp` build steps or `prepare` hooks have historically escaped the flag, depending on package manager version. Registry proxies die to the pass-through: a proxy that treats an unknown package as transit rather than policy becomes a courier. Egress restriction dies to the runner image: an outbound path the allowlist never covered. And all of it dies to the typosquat cousin: `reqeusts` on PyPI is a different bug with the same victim. Where the defense genuinely holds: on the namespace boundary, if and only if every internal package is actually inside it. The audit is one query -- list internal packages, test resolution from outside -- and most estates fail on the first query.
+
+## End-to-end trace: one install, from manifest to exfil
+
+Follow one artifact: a `pip install` inside a CI runner whose requirements reference an internal package.
+
+1. Manifest. A service's `requirements.txt` names `corp-dataclient==2.4.1`, published only internally.
+2. Config check. The runner's environment lacks the internal index -- the image rebuild lost the `PIP_INDEX_URL`.
+3. Resolution. pip queries pypi.org for `corp-dataclient`; the attacker's 2.4.2 resolves as latest.
+4. Install. The wheel unpacks and `setup.py` executes during build isolation, outside any virtualenv restriction.
+5. Exfil. The script reads the runner's environment -- OIDC session credentials, registry tokens -- and POSTs them to a collector shaped like a metrics endpoint.
+6. Persistence. The captured OIDC token authenticates as the CI workload identity; the attacker publishes a patched second internal package to the internal registry.
+
+The audit lesson: the entire chain fits inside one CI run and leaves one log line -- the resolution source -- that nobody reads. The `pip --verbose` install log is the evidentiary artifact for the whole class, and almost no build system retains it.
+
+## Actor tiers: the same namespace, three opponents
+
+Script kiddie: uploads name-squatted packages with the classic exfil script everywhere, mass-scanning public manifests for internal names. Defenders see install-script execution and egress to unknown hosts -- the tier default-deny egress was built for.
+
+Organized intrusion set: registers names harvested from one target's leaked manifests, versions just above internal, delays payload activation, and exfils through egress the build legitimately uses. The tell is in SBOM diffs, not runtime.
+
+Advanced actor: skips the public registry: a compromised maintainer account on the internal registry, or the mirror's trust chain. No namespace trick is visible -- the package was published inside the perimeter by design. Detection means treating the internal registry as a Tier-0 artifact store with publish-time review.
+
+## Detection engineering artifact: a resolver-side policy log rule
+
+The control that catches every rung cheaply: log every resolution with its source registry and alert on internal names resolving externally. In Splunk over proxy or registry logs:
+
+```spl
+index=proxy url_host IN ("pypi.org","registry.npmjs.org")
+  AND uri_path IN ("*corp-*","*internal*")
+| rex field=uri_path "name=(?<pkg>[a-zA-Z0-9_\-\.]+)"
+| lookup internal_packages pkg OUTPUT is_internal
+| where is_internal=1
+| stats count by pkg, dest_ip, _time
+```
+
+False-positive budget, argued honestly: public packages whose names merely contain "corp" or "internal" are the noise -- the pattern version above is the cheap first pass, at maybe ten glanceable events per week. Joining against the internal package list instead of pattern-matching cuts it to near zero. The cost you cannot waive: the proxy must log package names and destinations -- most proxies log URLs containing the name, which is enough. Deployment is one log source and one lookup table; the lookup is the same list the registry audit needs anyway, so the rule's real cost is the audit it forces.
+
+## What I would hunt next
+
+Three surfaces this topic implies. The unscoped inventory: I would list every internal package that resolves from outside the perimeter and rank by download volume -- that list is the actual exposure, measured, not theorized. And the mirror trust chain: every registry mirror, cache, and proxy in the build path, since each is a resolver that can be lied to. The namespace is the visible defense; hunt the resolver it delegates to.
 
 ---
 
