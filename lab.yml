@@ -1,0 +1,45 @@
+# Dependency-confusion namespace lab -- offline drill, ~20 minutes.
+# PURPOSE: run the namespace-tax audit and the canary resolution drill on
+# paper and on an isolated runner, without touching a public registry in
+# any way an attacker would. No external network required for the drill.
+#
+# SETUP:
+#   1. python v5-poc\dependency-confusion-defense-poc.py  # config + tax audit
+#   2. Swap in your estate's artifacts:
+#        - NPM_CONFIGS / PIP_CONFIGS: the .npmrc / pip.conf / nuget.config
+#          files from repos, CI templates, and runner images (all three
+#          layers, per the README's drift finding)
+#        - OBSERVED_LEAKED: names harvested from your public repos,
+#          Dockerfiles, and conference decks
+#        - CATALOG: the internal package list from your feed
+#   3. Isolated-runner resolution test (no public egress):
+#        - spin up a throwaway container with NO internet
+#        - run: npm install @company/nonexistent --dry-run
+#        - capture which registry the resolver attempts to contact --
+#          the attempted destination IS the resolution policy in force
+#        - repeat with pip: pip download corp-nonexistent==9.9.9 -d /tmp/x
+#        - a resolver reaching for a public host in a no-egress sandbox
+#          fails the drill without a single outbound packet
+#
+# EMBEDDED FIXTURE (canary-drill.yml -- a controlled canary, with sign-off):
+#
+# canary:
+#   name: "corp-canary-2026q4"          # matches internal convention
+#   registries: [npm, pypi]             # one entry per planned reservation
+#   version: "9.9.9-canary"             # far above any internal scheme
+#   install_script: "write marker file only"   # NEVER a network payload
+#   signoff: "written, dated, scoped"   # required before registration
+#   cleanup: "delete same day"          # or your canary is recon for others
+#   success_criteria:
+#     - resolution config rejects or never consults public registry
+#     - proxy alert on internal-pattern name fires
+#     - build fails loudly, no script execution
+#
+# DRILL CHECKLIST (pass = all four):
+#   [ ] configs collected from repos AND CI templates AND runner images
+#   [ ] no config allows a public registry to answer for internal names
+#   [ ] every internal name pattern reserved or watched in public registries
+#   [ ] canary drill executed in no-egress sandbox with written sign-off
+#
+# ROLLBACK: nothing to roll back -- fixtures only; delete the canary
+# package the same day if a signed-off live drill was run.
