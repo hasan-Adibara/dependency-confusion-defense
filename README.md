@@ -47,7 +47,7 @@ Measure the leak surface too: every name visible in a public repo is a name an a
     done
 ```
 
-## The operator's decision path
+## The decision points
 
 Fork one: fix resolution config or reserve names first. The tempting option is the resolution config, because it is the "real" control. Wrong turn in one specific way: resolution config changes must propagate through every repo, template, and developer laptop, which takes months; name reservation takes minutes and forecloses the attack for those names immediately. Do both, but reservation ships first -- it is the only control that works while the config work is still in review.
 
@@ -96,13 +96,13 @@ Two habits convert this table into a program. First, block or alert on any publi
 
 Dependency confusion is not a vulnerability in your code; it is a default in your tooling that you have never been asked to consent to. Close the namespace, pin the resolution, hash the installs -- in that order, this week, not next audit cycle.
 
-## The dialectic: the strongest defense, stated honestly
+## The honest counterargument: the strongest defense, stated honestly
 
 The strongest dependency-confusion defense I have audited: every internal package published under a scoped namespace (`@corp/`), and `--ignore-scripts` enforced via config so install scripts cannot execute. Stated that way, the nine-character story cannot happen: the resolver never consults the public registry for a scoped name, and an unscoped internal name fails loudly.
 
 The bypass evolution, each rung documented in real incidents. Scoping dies to the legacy unscoped package: published before the policy, still referenced by twenty services, missed by the migration. `--ignore-scripts` dies to the install chain beyond the script: payloads in `node-gyp` build steps or `prepare` hooks have historically escaped the flag. Registry proxies die to the pass-through: a proxy that treats an unknown package as transit rather than policy becomes a courier. Egress restriction dies to the runner image: an outbound path the allowlist never covered. And all of it dies to the typosquat cousin: `reqeusts` on PyPI is a different bug with the same victim. Where the defense holds: on the namespace boundary, if and only if every internal package is actually inside it. The audit is one query -- list internal packages, test resolution from outside -- and most estates fail on the first query.
 
-## End-to-end trace: one install, from manifest to exfil
+## A full walk-through: one install, from manifest to exfil
 
 Follow one artifact: a `pip install` inside a CI runner whose requirements reference an internal package.
 
