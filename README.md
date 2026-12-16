@@ -168,13 +168,13 @@ VERDICT: reserve 3 unclaimed names now (minutes, cents); fix 2 configs
 
 **Hasan Adibara** -- Pentest Team Lead (MTN Irancell), Red Team Operations, Web & Network Penetration Testing. PTES / OWASP / MITRE ATT&CK.
 
-## The senior layer
+## Where this gets hard
 
-### Where it breaks at scale
+### What stops working at scale
 Namespace reservation and internal-registry configuration are the known controls; the senior surface is *resolution-truth verification* — the estate's actual dependency resolution is decided by a dozen config surfaces (lockfiles, .npmrc inheritance, pip's index-url layering, the container build's base image config), and each surface can silently prefer the public registry. At scale you verify resolution empirically per build class, not per documented policy.
 
-### The advanced variant
+### What senior operators do differently
 Two disciplines past defense: *the canary program* (deploy beacon packages under the internal names in a controlled study with written authorization and immediate takedown — measure which build environments call home, because the canary's callback list is the true exposure map), and *the second-order surface* (internal names leaked through public repos, CI logs, and documentation become squatting targets years later; audit the leakage, not just the resolution). The advanced deliverable includes the resolution-pin enforcement mechanism that survives new-employee onboarding, because the defense that depends on memory is not a defense.
 
-### The hand-off
+### Where it chains
 The broader trust-flow map is `supply-chain-attack-surface`; the pipeline exposure review is `ci-cd-security-checklist`; the leakage detection pairs with `secrets-detection-pipeline` and `osint-methodology-notes`.
